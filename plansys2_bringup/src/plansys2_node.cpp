@@ -193,6 +193,12 @@ int main(int argc, char ** argv)
     thread.join();
   }
 
+  executors.clear();
+  executor_node.reset();
+  planner_node.reset();
+  problem_node.reset();
+  domain_node.reset();
+
   rclcpp::shutdown();
   return 0;
 }
