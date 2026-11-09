@@ -16,6 +16,7 @@
 #define PLANSYS2_DOMAIN_EXPERT__DOMAINREADER_HPP_
 
 #include <string>
+#include <set>
 #include <vector>
 
 namespace plansys2
@@ -40,6 +41,8 @@ public:
 
   void add_domain(const std::string & domain);
   std::string get_joint_domain() const;
+  /// Export original action bodies, omitting the named actions or throwing if any are absent.
+  std::string get_joint_domain(const std::set<std::string> & excluded_action_names) const;
   std::vector<Domain> get_domains() {return domains_;}
 
 protected:

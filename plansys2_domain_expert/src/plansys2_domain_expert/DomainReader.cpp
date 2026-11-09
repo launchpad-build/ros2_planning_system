@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <iostream>
 #include <set>
+#include <stdexcept>
 
 #include "plansys2_core/Utils.hpp"
 
@@ -63,6 +64,13 @@ DomainReader::add_domain(const std::string & domain)
 std::string
 DomainReader::get_joint_domain() const
 {
+  return get_joint_domain({});
+}
+
+std::string
+DomainReader::get_joint_domain(const std::set<std::string> & excluded_action_names) const
+{
+  auto missing_actions = excluded_action_names;
   std::string ret = "(define (domain ";
 
   for (size_t i = 0; i < domains_.size(); i++) {
@@ -153,9 +161,29 @@ DomainReader::get_joint_domain() const
   for (auto & domain : domains_) {
     for (auto & action : domain.actions) {
       if (!action.empty()) {
+        if (!excluded_action_names.empty()) {
+          std::istringstream header(action);
+          char opening;
+          std::string kind;
+          std::string name;
+          if (!(header >> opening >> kind >> name) || opening != '(' ||
+            (kind != ":action" && kind != ":durative-action") ||
+            name.find_first_of("():") != std::string::npos)
+          {
+            throw std::invalid_argument("Cannot identify action in domain export");
+          }
+          if (excluded_action_names.count(name)) {
+            missing_actions.erase(name);
+            continue;
+          }
+        }
         ret += action + "\n";
       }
     }
+  }
+
+  if (!missing_actions.empty()) {
+    throw std::invalid_argument("Excluded action is absent from domain: " + *missing_actions.begin());
   }
 
   ret += ")\n";

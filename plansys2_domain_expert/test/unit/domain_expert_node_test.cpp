@@ -17,12 +17,14 @@
 #include <regex>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 
 #include "ament_index_cpp/get_package_share_directory.hpp"
 
 #include "gtest/gtest.h"
 #include "plansys2_domain_expert/DomainExpertNode.hpp"
 #include "plansys2_domain_expert/DomainExpertClient.hpp"
+#include "plansys2_domain_expert/DomainExpert.hpp"
 
 #include "lifecycle_msgs/msg/state.hpp"
 
@@ -94,6 +96,22 @@ TEST(domain_expert, lifecycle)
 
   finish = true;
   t.join();
+
+  // Exercise the exported domain across the ROS client, projection and domain parser.
+  plansys2::DomainReader reader;
+  reader.add_domain(domain_str);
+  EXPECT_EQ(reader.get_joint_domain({}), domain_str);
+  plansys2::DomainExpert original(domain_str);
+  plansys2::DomainExpert filtered(reader.get_joint_domain({"move", "move_person"}));
+  EXPECT_TRUE(filtered.getActions().empty());
+  EXPECT_EQ(filtered.getDurativeActions(), (std::vector<std::string>{"talk", "approach"}));
+  for (const auto * name : {"talk", "approach"}) {
+    const auto action = filtered.getDurativeAction(name);
+    ASSERT_NE(action, nullptr);
+    EXPECT_EQ(*action, *original.getDurativeAction(name));
+  }
+  EXPECT_EQ(reader.get_joint_domain(), domain_str);
+  EXPECT_THROW(reader.get_joint_domain({"missing_action"}), std::invalid_argument);
 }
 
 TEST(domain_expert, lifecycle_error)
