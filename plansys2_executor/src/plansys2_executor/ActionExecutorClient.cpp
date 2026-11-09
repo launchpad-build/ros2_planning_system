@@ -101,7 +101,8 @@ ActionExecutorClient::on_activate(const rclcpp_lifecycle::State & state)
 {
   status_.state = plansys2_msgs::msg::ActionPerformerStatus::RUNNING;
   status_.status_stamp = now();
-  start_time_ = now();
+  start_time_ = confirmed_start_time_.value_or(now());
+  confirmed_start_time_.reset();
   timer_ = create_wall_timer(
     rate_, std::bind(&ActionExecutorClient::do_work, this));
 
@@ -137,6 +138,10 @@ ActionExecutorClient::action_hub_callback(const plansys2_msgs::msg::ActionExecut
         commited_ && msg->node_id == get_name())
       {
         current_arguments_ = msg->arguments;
+        confirmed_start_time_.reset();
+        if (msg->start_stamp.sec != 0 || msg->start_stamp.nanosec != 0) {
+          confirmed_start_time_ = rclcpp::Time(msg->start_stamp);
+        }
         trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_ACTIVATE);
         commited_ = false;
       }
@@ -148,7 +153,9 @@ ActionExecutorClient::action_hub_callback(const plansys2_msgs::msg::ActionExecut
       break;
     case plansys2_msgs::msg::ActionExecution::CANCEL:
       if (get_current_state().id() == lifecycle_msgs::msg::State::PRIMARY_STATE_ACTIVE &&
-        msg->node_id == get_name())
+        msg->node_id == get_name() &&
+        ((msg->start_stamp.sec == 0 && msg->start_stamp.nanosec == 0) ||
+         msg->start_stamp == static_cast<builtin_interfaces::msg::Time>(start_time_)))
       {
         trigger_transition(lifecycle_msgs::msg::Transition::TRANSITION_DEACTIVATE);
       }
@@ -208,6 +215,7 @@ ActionExecutorClient::send_feedback(float completion, const std::string & status
 {
   plansys2_msgs::msg::ActionExecution msg_resp;
   msg_resp.type = plansys2_msgs::msg::ActionExecution::FEEDBACK;
+  msg_resp.start_stamp = start_time_;
   msg_resp.node_id = get_name();
   msg_resp.action = action_managed_;
   msg_resp.arguments = current_arguments_;
@@ -226,6 +234,7 @@ ActionExecutorClient::finish(bool success, float completion, const std::string &
 
   plansys2_msgs::msg::ActionExecution msg_resp;
   msg_resp.type = plansys2_msgs::msg::ActionExecution::FINISH;
+  msg_resp.start_stamp = start_time_;
   msg_resp.node_id = get_name();
   msg_resp.action = action_managed_;
   msg_resp.arguments = current_arguments_;

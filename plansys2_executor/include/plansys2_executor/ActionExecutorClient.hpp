@@ -17,6 +17,7 @@
 
 #include <string>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "plansys2_msgs/msg/action_execution.hpp"
@@ -84,6 +85,7 @@ protected:
   rclcpp::TimerBase::SharedPtr hearbeat_pub_;
   plansys2_msgs::msg::ActionPerformerStatus status_;
   rclcpp::Time start_time_;
+  std::optional<rclcpp::Time> confirmed_start_time_;
 };
 
 }  // namespace plansys2

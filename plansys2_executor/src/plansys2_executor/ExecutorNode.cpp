@@ -348,6 +348,14 @@ ExecutorNode::handle_goal(
   std::shared_ptr<const ExecutePlan::Goal> goal)
 {
   RCLCPP_DEBUG(this->get_logger(), "Received goal request with order");
+  std::lock_guard<std::mutex> goal_lock(execution_goal_mutex_);
+
+  bool idle = false;
+  if (!executing_plan_.compare_exchange_strong(idle, true)) {
+    return rclcpp_action::GoalResponse::REJECT;
+  }
+  cancel_plan_requested_ = false;
+  active_goal_id_ = uuid;
 
   current_plan_ = {};
   ordered_sub_goals_ = {};
@@ -360,19 +368,39 @@ ExecutorNode::handle_cancel(
   const std::shared_ptr<GoalHandleExecutePlan> goal_handle)
 {
   RCLCPP_DEBUG(this->get_logger(), "Received request to cancel goal");
+  std::lock_guard<std::mutex> goal_lock(execution_goal_mutex_);
 
+  if (!executing_plan_ || goal_handle->get_goal_id() != active_goal_id_) {
+    return rclcpp_action::CancelResponse::REJECT;
+  }
   cancel_plan_requested_ = true;
+  wakeExecution();
 
   return rclcpp_action::CancelResponse::ACCEPT;
 }
 
 void
+ExecutorNode::wakeExecution()
+{
+  {
+    std::lock_guard<std::mutex> lock(execution_wakeup_mutex_);
+    ++execution_wakeup_generation_;
+  }
+  execution_wakeup_.notify_all();
+}
+
+void
 ExecutorNode::execute(const std::shared_ptr<GoalHandleExecutePlan> goal_handle)
 {
+  struct ExecutionGuard
+  {
+    std::atomic_bool & running;
+    bool armed{true};
+    void release() {running = false; armed = false;}
+    ~ExecutionGuard() {if (armed) running = false;}
+  } execution_guard{executing_plan_};
   auto feedback = std::make_shared<ExecutePlan::Feedback>();
   auto result = std::make_shared<ExecutePlan::Result>();
-
-  cancel_plan_requested_ = false;
 
   current_plan_ = goal_handle->get_goal()->plan;
 
@@ -406,7 +434,7 @@ ExecutorNode::execute(const std::shared_ptr<GoalHandleExecutePlan> goal_handle)
 
     (*action_map)[index] = ActionExecutionInfo();
     (*action_map)[index].action_executor =
-      ActionExecutor::make_shared(plan_item.action, shared_from_this());
+      ActionExecutor::make_shared(plan_item.action, shared_from_this(), [this] {wakeExecution();});
         
     std::string action_name_ = get_action_name(plan_item.action);
     if (std::find(actions.begin(), actions.end(), action_name_) != actions.end()) {
@@ -535,12 +563,17 @@ ExecutorNode::execute(const std::shared_ptr<GoalHandleExecutePlan> goal_handle)
       }
     });
 
-  rclcpp::Rate rate(10);
+  auto next_publication = std::chrono::steady_clock::now();
   auto status = BT::NodeStatus::RUNNING;
   const auto first_tick_started = std::chrono::steady_clock::now();
   bool first_tick_reported = false;
 
   while (status == BT::NodeStatus::RUNNING && !cancel_plan_requested_) {
+    uint64_t observed_generation;
+    {
+      std::lock_guard<std::mutex> lock(execution_wakeup_mutex_);
+      observed_generation = execution_wakeup_generation_;
+    }
     try {
       status = tree.tickOnce();
     } catch (std::exception & e) {
@@ -556,14 +589,22 @@ ExecutorNode::execute(const std::shared_ptr<GoalHandleExecutePlan> goal_handle)
       first_tick_reported = true;
     }
 
-    feedback->action_execution_status = get_feedback_info(action_map);
-    goal_handle->publish_feedback(feedback);
-
-    dotgraph_msg.data = bt_builder->get_dotgraph(
-      action_map, this->get_parameter("enable_dotgraph_legend").as_bool());
-    dotgraph_pub_->publish(dotgraph_msg);
-
-    rate.sleep();
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next_publication || status != BT::NodeStatus::RUNNING) {
+      feedback->action_execution_status = get_feedback_info(action_map);
+      goal_handle->publish_feedback(feedback);
+      dotgraph_msg.data = bt_builder->get_dotgraph(
+        action_map, this->get_parameter("enable_dotgraph_legend").as_bool());
+      dotgraph_pub_->publish(dotgraph_msg);
+      next_publication = now + 100ms;
+    }
+    if (status == BT::NodeStatus::RUNNING) {
+      std::unique_lock<std::mutex> lock(execution_wakeup_mutex_);
+      execution_wakeup_.wait_for(lock, 100ms, [&] {
+        return execution_wakeup_generation_ != observed_generation ||
+               cancel_plan_requested_.load() || !rclcpp::ok();
+      });
+    }
   }
 
   if (cancel_plan_requested_) {
@@ -593,7 +634,10 @@ ExecutorNode::execute(const std::shared_ptr<GoalHandleExecutePlan> goal_handle)
   }
 
   if (rclcpp::ok()) {
-    if (cancel_plan_requested_) {
+    std::lock_guard<std::mutex> goal_lock(execution_goal_mutex_);
+    const bool cancelled = cancel_plan_requested_.load();
+    execution_guard.release();
+    if (cancelled) {
       goal_handle->canceled(result);
     } else {
       goal_handle->succeed(result);

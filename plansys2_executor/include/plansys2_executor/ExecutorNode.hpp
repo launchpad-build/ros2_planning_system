@@ -19,6 +19,9 @@
 #include <vector>
 #include <string>
 #include <map>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 
 #include "plansys2_domain_expert/DomainExpertClient.hpp"
 #include "plansys2_problem_expert/ProblemExpertClient.hpp"
@@ -80,7 +83,14 @@ public:
   
 
 protected:
-  bool cancel_plan_requested_;
+  std::atomic_bool cancel_plan_requested_{false};
+  std::atomic_bool executing_plan_{false};
+  std::mutex execution_goal_mutex_;
+  rclcpp_action::GoalUUID active_goal_id_{};
+  std::mutex execution_wakeup_mutex_;
+  std::condition_variable execution_wakeup_;
+  uint64_t execution_wakeup_generation_{0};
+  void wakeExecution();
   std::optional<plansys2_msgs::msg::Plan> current_plan_;
   std::optional<std::vector<plansys2_msgs::msg::Tree>> ordered_sub_goals_;
 

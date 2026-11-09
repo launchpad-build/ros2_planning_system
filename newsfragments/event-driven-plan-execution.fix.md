@@ -1,0 +1,1 @@
+Wake plan execution on validated action completion and acceptance while retaining bounded deadline checks, serialized action state and single-plan ownership. Preserve activation timestamps across confirmation, feedback and completion for correlated operator progress.

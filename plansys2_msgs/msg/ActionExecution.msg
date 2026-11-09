@@ -8,6 +8,7 @@ int16 CANCEL=7
 
 int16 type
 string node_id
+builtin_interfaces/Time start_stamp
 
 string action
 string[] arguments

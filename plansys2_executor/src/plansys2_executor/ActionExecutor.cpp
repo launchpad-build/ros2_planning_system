@@ -28,8 +28,9 @@ using namespace std::chrono_literals;
 
 ActionExecutor::ActionExecutor(
   const std::string & action,
-  rclcpp_lifecycle::LifecycleNode::SharedPtr node)
-: node_(node), state_(IDLE), completion_(0.0)
+  rclcpp_lifecycle::LifecycleNode::SharedPtr node,
+  std::function<void()> state_changed)
+: state_changed_(std::move(state_changed)), node_(node), state_(IDLE), completion_(0.0)
 {
   action_hub_pub_ = node_->create_publisher<plansys2_msgs::msg::ActionExecution>(
     "actions_hub", rclcpp::QoS(100).reliable());
@@ -49,7 +50,10 @@ ActionExecutor::ActionExecutor(
 void
 ActionExecutor::action_hub_callback(const plansys2_msgs::msg::ActionExecution::SharedPtr msg)
 {
+  std::lock_guard<std::recursive_mutex> lock(state_mutex_);
   last_msg = *msg;
+  const bool matching_activation = (msg->start_stamp.sec == 0 && msg->start_stamp.nanosec == 0) ||
+    msg->start_stamp == static_cast<builtin_interfaces::msg::Time>(start_execution_);
 
   switch (msg->type) {
     case plansys2_msgs::msg::ActionExecution::REQUEST:
@@ -61,12 +65,13 @@ ActionExecutor::action_hub_callback(const plansys2_msgs::msg::ActionExecution::S
     case plansys2_msgs::msg::ActionExecution::RESPONSE:
       if (msg->arguments == action_params_ && msg->action == action_name_) {
         if (state_ == DEALING) {
+          start_execution_ = node_->now();
           confirm_performer(msg->node_id);
           current_performer_id_ = msg->node_id;
           state_ = RUNNING;
           waiting_timer_ = nullptr;
-          start_execution_ = node_->now();
           state_time_ = node_->now();
+          if (state_changed_) {state_changed_();}
         } else {
           reject_performer(msg->node_id);
         }
@@ -74,7 +79,7 @@ ActionExecutor::action_hub_callback(const plansys2_msgs::msg::ActionExecution::S
       break;
     case plansys2_msgs::msg::ActionExecution::FEEDBACK:
       if (state_ != RUNNING || msg->arguments != action_params_ || msg->action != action_name_ ||
-        msg->node_id != current_performer_id_)
+        msg->node_id != current_performer_id_ || !matching_activation)
       {
         return;
       }
@@ -85,7 +90,7 @@ ActionExecutor::action_hub_callback(const plansys2_msgs::msg::ActionExecution::S
       break;
     case plansys2_msgs::msg::ActionExecution::FINISH:
       if (state_ == RUNNING && msg->arguments == action_params_ &&
-        msg->action == action_name_ && msg->node_id == current_performer_id_)
+        msg->action == action_name_ && msg->node_id == current_performer_id_ && matching_activation)
       {
         if (msg->success) {
           state_ = SUCCESS;
@@ -99,6 +104,7 @@ ActionExecutor::action_hub_callback(const plansys2_msgs::msg::ActionExecution::S
         state_time_ = node_->now();
 
         action_hub_pub_->on_deactivate();
+        if (state_changed_) {state_changed_();}
       }
       break;
     default:
@@ -117,6 +123,7 @@ ActionExecutor::confirm_performer(const std::string & node_id)
   msg.node_id = node_id;
   msg.action = action_name_;
   msg.arguments = action_params_;
+  msg.start_stamp = start_execution_;
 
   action_hub_pub_->publish(msg);
 }
@@ -148,6 +155,7 @@ ActionExecutor::request_for_performers()
 BT::NodeStatus
 ActionExecutor::get_status()
 {
+  std::lock_guard<std::recursive_mutex> lock(state_mutex_);
   switch (state_) {
     case IDLE:
       return BT::NodeStatus::IDLE;
@@ -171,12 +179,14 @@ ActionExecutor::get_status()
 bool
 ActionExecutor::is_finished()
 {
+  std::lock_guard<std::recursive_mutex> lock(state_mutex_);
   return state_ == SUCCESS || state_ == FAILURE;
 }
 
 BT::NodeStatus
 ActionExecutor::tick(const rclcpp::Time & now)
 {
+  std::lock_guard<std::recursive_mutex> lock(state_mutex_);
   switch (state_) {
     case IDLE:
       state_ = DEALING;
@@ -219,14 +229,17 @@ ActionExecutor::tick(const rclcpp::Time & now)
 void
 ActionExecutor::cancel()
 {
+  std::lock_guard<std::recursive_mutex> lock(state_mutex_);
   state_ = CANCELLED;
   plansys2_msgs::msg::ActionExecution msg;
   msg.type = plansys2_msgs::msg::ActionExecution::CANCEL;
   msg.node_id = current_performer_id_;
   msg.action = action_name_;
   msg.arguments = action_params_;
+  msg.start_stamp = start_execution_;
 
   action_hub_pub_->publish(msg);
+  if (state_changed_) {state_changed_();}
 }
 
 std::string
@@ -269,6 +282,8 @@ ActionExecutor::get_params(const std::string & action_expr)
 void
 ActionExecutor::wait_timeout()
 {
+  std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+  if (state_ != DEALING) {return;}
   RCLCPP_WARN(node_->get_logger(), "No action performer for %s. retrying", action_.c_str());
   request_for_performers();
 }

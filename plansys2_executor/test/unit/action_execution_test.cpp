@@ -193,6 +193,17 @@ TEST(action_execution, protocol_basic)
   ASSERT_EQ(action_execution_msgs[1].type, plansys2_msgs::msg::ActionExecution::RESPONSE);
   ASSERT_EQ(action_execution_msgs[2].type, plansys2_msgs::msg::ActionExecution::CONFIRM);
 
+  auto stale_publisher = test_node->create_publisher<plansys2_msgs::msg::ActionExecution>(
+    "/actions_hub", rclcpp::QoS(100).reliable());
+  auto stale = action_execution_msgs[2];
+  stale.start_stamp = rclcpp::Time(1, 1);
+  stale.status = "stale activation";
+  stale.type = plansys2_msgs::msg::ActionExecution::FEEDBACK;
+  stale_publisher->publish(stale);
+  stale.type = plansys2_msgs::msg::ActionExecution::FINISH;
+  stale.success = true;
+  stale_publisher->publish(stale);
+
   {
     rclcpp::Rate rate(10);
     auto start = test_node->now();
@@ -208,12 +219,19 @@ TEST(action_execution, protocol_basic)
     plansys2_msgs::msg::ActionPerformerStatus::READY);
 
 
-  ASSERT_EQ(action_execution_msgs.size(), 8u);
+  ASSERT_EQ(action_execution_msgs.size(), 10u);
   ASSERT_EQ(action_execution_msgs[3].type, plansys2_msgs::msg::ActionExecution::FEEDBACK);
-  ASSERT_EQ(action_execution_msgs[4].type, plansys2_msgs::msg::ActionExecution::FEEDBACK);
+  ASSERT_EQ(action_execution_msgs[4].type, plansys2_msgs::msg::ActionExecution::FINISH);
   ASSERT_EQ(action_execution_msgs[5].type, plansys2_msgs::msg::ActionExecution::FEEDBACK);
   ASSERT_EQ(action_execution_msgs[6].type, plansys2_msgs::msg::ActionExecution::FEEDBACK);
-  ASSERT_EQ(action_execution_msgs[7].type, plansys2_msgs::msg::ActionExecution::FINISH);
+  ASSERT_EQ(action_execution_msgs[7].type, plansys2_msgs::msg::ActionExecution::FEEDBACK);
+  ASSERT_EQ(action_execution_msgs[8].type, plansys2_msgs::msg::ActionExecution::FEEDBACK);
+  ASSERT_EQ(action_execution_msgs[9].type, plansys2_msgs::msg::ActionExecution::FINISH);
+  EXPECT_EQ(move_action_executor->get_feedback(), "completed");
+  EXPECT_NE(rclcpp::Time(action_execution_msgs[2].start_stamp).nanoseconds(), 0);
+  for (std::size_t index = 5; index < action_execution_msgs.size(); ++index) {
+    EXPECT_EQ(action_execution_msgs[index].start_stamp, action_execution_msgs[2].start_stamp);
+  }
 
 
   ASSERT_EQ(move_action_executor->get_internal_status(), plansys2::ActionExecutor::Status::SUCCESS);

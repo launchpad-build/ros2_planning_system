@@ -18,6 +18,9 @@
 #include <string>
 #include <memory>
 #include <vector>
+#include <functional>
+#include <mutex>
+#include <utility>
 
 #include "plansys2_msgs/msg/action.hpp"
 #include "plansys2_msgs/msg/action_execution.hpp"
@@ -49,13 +52,15 @@ public:
   using Ptr = std::shared_ptr<ActionExecutor>;
   static Ptr make_shared(
     const std::string & action,
-    rclcpp_lifecycle::LifecycleNode::SharedPtr node)
+    rclcpp_lifecycle::LifecycleNode::SharedPtr node,
+    std::function<void()> state_changed = {})
   {
-    return std::make_shared<ActionExecutor>(action, node);
+    return std::make_shared<ActionExecutor>(action, node, std::move(state_changed));
   }
 
   explicit ActionExecutor(
-    const std::string & action, rclcpp_lifecycle::LifecycleNode::SharedPtr node);
+    const std::string & action, rclcpp_lifecycle::LifecycleNode::SharedPtr node,
+    std::function<void()> state_changed = {});
 
   BT::NodeStatus tick(const rclcpp::Time & now);
   void cancel();
@@ -63,20 +68,46 @@ public:
   bool is_finished();
 
   // Methods for debug
-  Status get_internal_status() const {return state_;}
-  void set_internal_status(Status state) {state_ = state;}
+  Status get_internal_status() const
+  {
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+    return state_;
+  }
+  void set_internal_status(Status state)
+  {
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+    state_ = state;
+  }
   std::string get_action_name() const {return action_name_;}
   std::vector<std::string> get_action_params() const {return action_params_;}
   plansys2_msgs::msg::ActionExecution last_msg;
 
-  rclcpp::Time get_start_time() const {return start_execution_;}
+  rclcpp::Time get_start_time() const
+  {
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+    return start_execution_;
+  }
   rclcpp::Time get_current_time() const {return node_->now();}
-  rclcpp::Time get_status_time() const {return state_time_;}
+  rclcpp::Time get_status_time() const
+  {
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+    return state_time_;
+  }
 
-  std::string get_feedback() const {return feedback_;}
-  float get_completion() const {return completion_;}
+  std::string get_feedback() const
+  {
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+    return feedback_;
+  }
+  float get_completion() const
+  {
+    std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+    return completion_;
+  }
 
 protected:
+  mutable std::recursive_mutex state_mutex_;
+  std::function<void()> state_changed_;
   rclcpp_lifecycle::LifecycleNode::SharedPtr node_;
 
   Status state_;
