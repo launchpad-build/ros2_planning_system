@@ -364,6 +364,46 @@ TEST(action_execution, protocol_cancelation)
   t.join();
 }
 
+TEST(action_execution, unanswered_requests_retry_promptly_and_confirm_once)
+{
+  using Message = plansys2_msgs::msg::ActionExecution;
+  auto node = rclcpp_lifecycle::LifecycleNode::make_shared("handoff_executor");
+  auto action = plansys2::ActionExecutor::make_shared("(move part)", node);
+  auto peer = rclcpp::Node::make_shared("handoff_performer");
+  auto hub = peer->create_publisher<Message>("actions_hub", rclcpp::QoS(100).reliable());
+  int requests = 0;
+  int confirmations = 0;
+  auto sub = peer->create_subscription<Message>(
+    "actions_hub", rclcpp::QoS(100).reliable(), [&](Message msg) {
+      if (msg.type == Message::REQUEST) {
+        EXPECT_EQ(confirmations, 0);
+        if (++requests != 4) {return;}
+        msg.type = Message::RESPONSE;
+        msg.node_id = peer->get_name();
+        hub->publish(msg);
+        hub->publish(msg);  // A late reply must not start another move.
+      } else if (msg.type == Message::CONFIRM) {
+        ++confirmations;
+      }
+    });
+
+  rclcpp::executors::SingleThreadedExecutor executor;
+  executor.add_node(peer);
+  executor.add_node(node->get_node_base_interface());
+  const auto discovery = std::chrono::steady_clock::now() + 2s;
+  while (sub->get_publisher_count() < 2 || hub->get_subscription_count() < 2) {
+    ASSERT_LT(std::chrono::steady_clock::now(), discovery);
+    executor.spin_once(10ms);
+  }
+  action->tick(node->now());
+  const auto deadline = std::chrono::steady_clock::now() + 850ms;
+  while (std::chrono::steady_clock::now() < deadline) {
+    executor.spin_once(20ms);
+  }
+  EXPECT_EQ(confirmations, 1);
+  EXPECT_EQ(action->get_internal_status(), plansys2::ActionExecutor::RUNNING);
+}
+
 TEST(action_execution, late_retry_after_finish)
 {
   class TestExecutor : public plansys2::ActionExecutor
