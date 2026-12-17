@@ -198,13 +198,25 @@ ActionExecutor::tick(const rclcpp::Time & now)
       feedback_ = "";
 
       request_for_performers();
+      // Retry assignment only. Back off after the initial handoff window.
       waiting_timer_ = node_->create_wall_timer(
-        1s, std::bind(&ActionExecutor::wait_timeout, this));
+        100ms, [this, until = std::chrono::steady_clock::now() + 3s]() {
+          std::lock_guard<std::recursive_mutex> lock(state_mutex_);
+          if (state_ != DEALING) {return;}
+          if (std::chrono::steady_clock::now() < until) {
+            request_for_performers();
+            return;
+          }
+          waiting_timer_ = node_->create_wall_timer(
+            1s, std::bind(&ActionExecutor::wait_timeout, this));
+          wait_timeout();
+        });
       break;
     case DEALING:
       {
         auto time_since_dealing = (node_->now() - state_time_).seconds();
         if (time_since_dealing > 30.0) {
+          waiting_timer_.reset();
           RCLCPP_ERROR(
             node_->get_logger(),
             "Aborting %s. Timeout after requesting for 30 seconds", action_.c_str());
@@ -231,6 +243,7 @@ ActionExecutor::cancel()
 {
   std::lock_guard<std::recursive_mutex> lock(state_mutex_);
   state_ = CANCELLED;
+  waiting_timer_.reset();
   plansys2_msgs::msg::ActionExecution msg;
   msg.type = plansys2_msgs::msg::ActionExecution::CANCEL;
   msg.node_id = current_performer_id_;
